@@ -1,0 +1,950 @@
+---
+title: "Precio de la tortilla en León, Guanajuato"
+subtitle: "Muestra de 13 tortillerías de la zona sur-centro"
+lang: es
+format:
+  html:
+    toc: true
+    embed-resources: true
+    code-fold: true
+editor: visual
+---
+
+```{r}
+#| label: librerias
+#| message: false
+#| warning: false
+
+library(tidyverse)   # ggplot2, dplyr
+library(knitr)
+library(sf)          # Para datos espaciales
+library(viridis)     # Para paletas de colores
+library(scales)
+library(multcomp)    # Comparaciones múltiples (glht, cld)
+library(mvtnorm)     # dmvnorm
+library(ellipse)     # Elipses de confianza
+library(gridExtra)   # Varias gráficas juntas
+library(factoextra)  # Dendrogramas (fviz_dend)
+library(maptiles)    # Descarga el mapa de calles de fondo
+```
+
+# Introducción
+
+La tortilla de maíz es uno de los alimentos básicos de los hogares mexicanos. En el proyecto del gasto en alimentos (ENIGH 2024), la categoría de cereales, donde entra la tortilla, representa en promedio **14.4 %** del gasto en alimentos de los estados, y en Guanajuato llega a **15.1 %**. Por eso, un cambio pequeño en su precio le pega a la economía de las familias.
+
+En León esto es todavía más relevante. En abril de 2026 el Ayuntamiento aprobó 3 millones de pesos para subsidiar fletes de maíz y evitar que el kilo suba (se apoya a 150 unidades económicas), con el objetivo de mantener el precio por debajo de **24 pesos**. Medios locales reportaron que en la Zona Centro el kilo se estabilizó en 24 pesos en abril, que en octubre había colonias con precios de 26 pesos (con promedio de 23 a 24), y que en noviembre algunos establecimientos ya vendían en 26 y hasta 27 pesos. El SNIIM reporta para Guanajuato un promedio de **24.33 pesos** en tortillerías (4 de noviembre de 2026).
+
+Con una muestra propia de tortillerías de la zona sur-centro de la ciudad queremos responder:
+
+1.  ¿Cuánto cuesta en promedio la tortilla y qué tanto varía el precio entre tortillerías?
+2.  ¿Se cumple el tope de 24 pesos que busca el convenio municipal?
+3.  ¿Hay diferencias de precio entre el centro y el resto de las zonas?
+4.  ¿El precio depende de qué tan lejos está la tortillería del centro?
+
+Se aplican los temas vistos en el semestre: estadística descriptiva, distribuciones por el método de momentos, intervalos de confianza, pruebas de hipótesis, ANOVA, correlación con normal bivariada, mapas y agrupamiento.
+
+# Datos
+
+Cada fila es una tortillería. El precio del kilo de tortilla (en pesos) se levantó entre el **20 de septiembre y el 4 de octubre de 2026** (cada fecha viene en la columna `fecha`; ver la tabla de abajo). Es decir, los precios son anteriores a los aumentos que los medios reportaron en noviembre. Las zonas se limpiaron (sin espacios ni errores de dedo) y se agruparon en tres grupos para el ANOVA: **CENTRO** (5), **NORTE** (4, incluye noroeste) y **OTRAS** (4: sur, oriente y poniente).
+
+```{r}
+#| label: cargar-datos
+
+tortillerias <- read.csv("tortillerias_leon.csv", fileEncoding = "UTF-8")
+
+tortillerias$zona  <- factor(tortillerias$zona, levels = c("Centro", "Norte", "Noroeste", "Poniente", "Oriente", "Sur"))
+tortillerias$zona3 <- factor(tortillerias$zona3, levels = c("CENTRO", "NORTE", "OTRAS"))
+tortillerias$fecha <- as.Date(tortillerias$fecha)
+tortillerias$grupo <- factor(tortillerias$grupo, levels = c("Centro", "Fuera del centro"))
+
+precio <- tortillerias$precio
+n <- length(precio)
+
+dim(tortillerias)
+head(tortillerias[, 1:7])
+colSums(is.na(tortillerias))
+table(tortillerias$zona)
+table(tortillerias$zona3)
+```
+
+```{r}
+#| label: tema-eda
+
+tema_eda <- theme_bw() +
+  theme(
+    plot.title = element_text(size = 15, face = "bold"),
+    plot.subtitle = element_text(size = 13),
+    axis.text.x = element_text(size = 12),
+    axis.text.y = element_text(size = 12),
+    axis.title.x = element_text(face = "bold", size = 13),
+    axis.title.y = element_text(face = "bold", size = 13)
+  )
+```
+
+Fechas de levantamiento:
+
+```{r}
+#| label: fechas
+
+if (all(is.na(tortillerias$fecha))) {
+  cat("Las fechas por tortillería no están capturadas en la base (columna fecha vacía).\n")
+} else {
+  table(format(tortillerias$fecha, "%d-%m-%Y"))
+  range(tortillerias$fecha, na.rm = TRUE)
+}
+```
+
+# Estadísticas descriptivas
+
+```{r}
+#| label: descriptivas
+
+# Moda: el valor que más se repite
+tabla_frec <- table(precio)
+moda <- as.numeric(names(tabla_frec)[tabla_frec == max(tabla_frec)])
+
+desc <- data.frame(
+  medida = c("Media", "Mediana", "Moda", "Varianza", "Desv. est.", "Mínimo", "Máximo",
+             "Rango", "IQR", "Desv. media", "CV (%)"),
+  valor = c(mean(precio), median(precio), moda[1], var(precio), sd(precio),
+            min(precio), max(precio), max(precio) - min(precio), IQR(precio),
+            mean(abs(precio - mean(precio))), sd(precio) / mean(precio) * 100)
+)
+
+kable(desc, digits = 2,
+      caption = "Medidas descriptivas del precio del kilo de tortilla (pesos), 13 tortillerías",
+      col.names = c("Medida", "Valor"))
+tabla_frec
+```
+
+## Histograma
+
+```{r}
+#| label: histograma
+#| fig-width: 7
+#| fig-align: center
+
+ggplot(tortillerias) +
+  geom_histogram(aes(precio), color = "black", fill = "olivedrab",
+                 boundary = min(precio), binwidth = 2) +
+  labs(
+    title = "Distribución del precio de la tortilla",
+    x = "Precio del kilo (pesos)", y = "Frecuencia"
+  ) +
+  tema_eda
+```
+
+## Gráfica de densidad
+
+```{r}
+#| label: densidad
+#| fig-width: 7
+#| fig-align: center
+
+ggplot(tortillerias) +
+  geom_density(aes(precio), color = "black", fill = "firebrick", alpha = 0.6) +
+  labs(
+    title = "Distribución del precio de la tortilla",
+    x = "Precio del kilo (pesos)", y = "Densidad"
+  ) +
+  tema_eda
+```
+
+## Boxplot por zona
+
+```{r}
+#| label: boxplot-zona
+#| fig-width: 7
+#| fig-align: center
+
+ggplot(tortillerias, aes(x = zona3, y = precio, fill = zona3)) +
+  geom_boxplot(outlier.color = "#E74C3C", outlier.size = 2.5, alpha = 0.8, show.legend = FALSE) +
+  geom_jitter(alpha = 0.5, color = "#34495E", size = 2, width = 0.1) +
+  labs(
+    title = "Precio de la tortilla por zona",
+    subtitle = "13 tortillerías de León, Guanajuato",
+    x = "Zona", y = "Precio del kilo (pesos)"
+  ) +
+  tema_eda
+```
+
+# Ajuste de distribuciones por el método de momentos
+
+## Normal
+
+Para $X\sim N(\mu,\sigma^2)$ se igualan los dos primeros momentos muestrales con los teóricos:
+
+\begin{equation}
+\hat\mu = \overline{X}, \qquad \hat\sigma^2 = \frac{1}{n}\sum_{i=1}^n X_i^2 - \overline{X}^2
+\end{equation}
+
+Nótese que $\hat\sigma^2$ divide entre $n$, a diferencia de `var()`, que divide entre $n-1$.
+
+```{r}
+#| label: momentos-normal
+
+mu_hat <- mean(precio)
+sigma2_hat <- mean(precio^2) - mu_hat^2
+c(mu_hat = mu_hat, sigma2_hat = sigma2_hat)
+
+ggplot(tortillerias) +
+  geom_histogram(aes(precio, y = after_stat(density)), binwidth = 2, boundary = min(precio),
+                 color = "black", fill = "coral3", alpha = 0.7) +
+  stat_function(fun = dnorm, args = list(mean = mu_hat, sd = sqrt(sigma2_hat)),
+                color = "blue", linewidth = 1) +
+  annotate("text", x = 26, y = 0.15, label = paste0("μ = ", round(mu_hat, 3), "\nσ² = ", round(sigma2_hat, 3)),
+           color = "blue", size = 5) +
+  labs(title = "Histograma de datos y función de densidad estimada",
+       subtitle = "Precio del kilo de tortilla (pesos)",
+       x = "Valores", y = "Densidad") +
+  theme_minimal()
+```
+
+Para ver si la normal es razonable, se compara con un Q-Q plot y con probabilidades observadas.
+
+```{r}
+#| label: normal-qq-prob
+#| fig-width: 7
+#| fig-align: center
+
+ggplot(tortillerias, aes(sample = precio)) +
+  stat_qq(color = "#4A90E2", size = 2, alpha = 0.7) +
+  stat_qq_line(color = "#E74C3C", linewidth = 1, linetype = "dashed") +
+  labs(title = "Gráfico Q-Q para normalidad",
+       x = "Cuantiles teóricos (Normal)", y = "Cuantiles muestrales (precio)") +
+  theme_bw()
+
+shapiro.test(precio)
+
+# Probabilidades: datos observados vs modelo normal estimado
+prob_normal <- data.frame(
+  evento = c("P(X > 24)", "P(X > 25)"),
+  observada = c(mean(precio > 24), mean(precio > 25)),
+  modelo = c(1 - pnorm(24, mu_hat, sqrt(sigma2_hat)), 1 - pnorm(25, mu_hat, sqrt(sigma2_hat)))
+)
+
+kable(prob_normal, digits = 4,
+      caption = "Probabilidades observadas vs modelo Normal",
+      col.names = c("Evento", "Observada", "Modelo"))
+```
+
+## Gamma
+
+Para $X\sim gamma(\gamma,\lambda)$, con $E(X)=\gamma/\lambda$ y $Var(X)=\gamma/\lambda^2$, y con $S_n^2 = \frac{1}{n}\sum X_i^2-\overline{X}^2$:
+
+\begin{equation}
+\hat\lambda = \frac{\overline{X}}{S_n^2}, \qquad \hat\gamma = \frac{\overline{X}^2}{S_n^2}
+\end{equation}
+
+```{r}
+#| label: momentos-gamma
+
+m1 <- mean(precio)
+m2 <- mean(precio^2)
+var_n <- m2 - m1^2
+
+lambda_hat <- m1/var_n
+gamma_hat <- m1^2/var_n
+c(gamma_hat = gamma_hat, lambda_hat = lambda_hat)
+
+ggplot(tortillerias) +
+  geom_histogram(aes(precio, y = after_stat(density)), binwidth = 2, boundary = min(precio),
+                 color = "black", fill = "coral3", alpha = 0.7) +
+  stat_function(fun = dgamma, args = list(shape = gamma_hat, rate = lambda_hat),
+                color = "blue", linewidth = 1) +
+  labs(title = "Histograma de datos y función de densidad estimada",
+       subtitle = "Precio del kilo de tortilla (pesos), modelo gamma",
+       x = "Valores", y = "Densidad") +
+  theme_minimal()
+
+# Probabilidades: observadas vs gamma estimada vs normal con la misma media y varianza
+prob_gamma <- data.frame(
+  evento = c("P(X > 24)", "P(X > 25)"),
+  observada = c(mean(precio > 24), mean(precio > 25)),
+  gamma = c(1 - pgamma(24, shape = gamma_hat, rate = lambda_hat), 1 - pgamma(25, shape = gamma_hat, rate = lambda_hat)),
+  normal = c(1 - pnorm(24, m1, sqrt(var_n)), 1 - pnorm(25, m1, sqrt(var_n)))
+)
+
+kable(prob_gamma, digits = 4,
+      caption = "Probabilidades observadas vs modelo Gamma y Normal",
+      col.names = c("Evento", "Observada", "Gamma", "Normal"))
+```
+
+# Intervalos de confianza
+
+Se construyen intervalos al $95\%$ ($\alpha=0.05$) con los datos de las 13 tortillerías.
+
+## Intervalo para la media (varianza desconocida)
+
+\begin{equation}
+\overline{X} \pm t_{1-\alpha/2,\,n-1}\,\frac{S}{\sqrt{n}}
+\end{equation}
+
+```{r}
+#| label: ic-media
+
+alfa <- 0.05
+
+media <- mean(precio)
+desv <- sd(precio)
+t_crit <- qt(1 - alfa/2, df = n - 1)
+error <- t_crit * desv / sqrt(n)
+
+ic_media <- c(inferior = media - error, media = media, superior = media + error)
+ic_media
+
+# Verificación con la función de R
+t.test(precio, conf.level = 0.95)$conf.int
+```
+
+## Intervalo para la varianza
+
+\begin{equation}
+\left(\frac{(n-1)S^2}{\chi^2_{1-\alpha/2,\,n-1}},\ \frac{(n-1)S^2}{\chi^2_{\alpha/2,\,n-1}}\right)
+\end{equation}
+
+```{r}
+#| label: ic-varianza
+
+s2 <- var(precio)
+li_var <- (n - 1) * s2 / qchisq(1 - alfa/2, df = n - 1)
+ls_var <- (n - 1) * s2 / qchisq(alfa/2, df = n - 1)
+
+ic_varianza <- c(inferior = li_var, varianza = s2, superior = ls_var)
+ic_varianza
+
+# Intervalo para la desviación estándar
+sqrt(ic_varianza)
+```
+
+## Intervalo para la media por zona
+
+```{r}
+#| label: ic-por-zona
+#| fig-align: center
+#| fig-width: 8
+#| fig-height: 5
+
+ic_zona <- do.call(rbind, lapply(levels(tortillerias$zona3), function(z) {
+  x <- tortillerias$precio[tortillerias$zona3 == z]
+  n_z <- length(x)
+  e <- qt(1 - alfa/2, df = n_z - 1) * sd(x) / sqrt(n_z)
+  data.frame(zona3 = z, n = n_z, media = mean(x), li = mean(x) - e, ls = mean(x) + e)
+}))
+ic_zona$zona3 <- factor(ic_zona$zona3, levels = c("CENTRO", "NORTE", "OTRAS"))
+
+kable(ic_zona, digits = 3,
+      caption = "Intervalos de confianza al 95% para el precio medio por zona",
+      col.names = c("Zona", "n", "Media", "Límite inferior", "Límite superior"))
+
+ggplot(ic_zona, aes(x = zona3, y = media, color = zona3)) +
+  geom_errorbar(aes(ymin = li, ymax = ls), width = 0.4, show.legend = FALSE) +
+  geom_point(size = 3, show.legend = FALSE) +
+  geom_hline(yintercept = mean(precio), linetype = "dashed", color = "black") +
+  labs(
+    title = "Intervalos de confianza para el precio medio por zona",
+    x = "Zona",
+    y = "Media muestral con IC del 95%"
+  ) +
+  theme_minimal()
+```
+
+## Intervalo para la diferencia de dos medias
+
+Se compara el precio en el CENTRO contra el resto de las zonas. Se usa el intervalo de Welch (`var.equal = FALSE`), que no supone varianzas iguales.
+
+```{r}
+#| label: ic-dos-medias
+
+centro <- tortillerias$precio[tortillerias$grupo == "Centro"]
+fuera  <- tortillerias$precio[tortillerias$grupo == "Fuera del centro"]
+
+t.test(centro, fuera, var.equal = FALSE, conf.level = 0.95)$conf.int
+```
+
+Si el intervalo contiene al 0, no hay evidencia de que las medias de las dos zonas sean distintas.
+
+# Pruebas de hipótesis
+
+Se usa un nivel de significancia $\alpha=0.05$. Regla de decisión: si el p-valor es menor que $\alpha$, se rechaza $H_0$.
+
+## Contraste para la media de una población: el tope de 24 pesos
+
+El convenio del municipio busca que el kilo de tortilla cueste menos de 24 pesos. Se contrasta:
+
+\begin{equation}
+H_0:\ \mu = 24 \qquad \text{contra} \qquad H_1:\ \mu \neq 24 \ (\text{o } \mu<24,\ \mu>24)
+\end{equation}
+
+Estadístico: $T=\dfrac{\overline{X}-\mu_0}{S/\sqrt{n}}\sim t_{n-1}$ bajo $H_0$.
+
+Hipótesis alternativa bilateral:
+
+```{r}
+#| label: ht-media-bilateral
+
+t.test(precio,
+       mu = 24,
+       alternative = "two.sided")
+```
+
+Hipótesis alternativa $\mu<24$:
+
+```{r}
+#| label: ht-media-menor
+
+t.test(precio,
+       mu = 24,
+       alternative = "less")
+```
+
+Hipótesis alternativa $\mu>24$:
+
+```{r}
+#| label: ht-media-mayor
+
+t.test(precio,
+       mu = 24,
+       alternative = "greater")
+```
+
+## Contraste para la diferencia de dos medias
+
+Se contrasta si el precio en el CENTRO es distinto al del resto de las zonas:
+
+\begin{equation}
+H_0:\ \mu_{CENTRO} = \mu_{FUERA} \qquad \text{contra} \qquad H_1:\ \mu_{CENTRO} \neq \mu_{FUERA}
+\end{equation}
+
+```{r}
+#| label: ht-dos-medias
+
+t.test(centro, fuera,
+       alternative = "two.sided",
+       var.equal = FALSE)
+```
+
+## Contraste para la igualdad de varianzas
+
+\begin{equation}
+H_0:\ \sigma^2_{CENTRO} = \sigma^2_{FUERA} \qquad \text{contra} \qquad H_1:\ \sigma^2_{CENTRO} \neq \sigma^2_{FUERA}
+\end{equation}
+
+Estadístico: $F=S^2_{CENTRO}/S^2_{FUERA}\sim F_{n_1-1,\,n_2-1}$ bajo $H_0$.
+
+```{r}
+#| label: ht-varianzas
+
+var.test(centro, fuera,
+         alternative = "two.sided")
+```
+
+## Efecto de un valor atípico
+
+La tortillería más cara (27 pesos, `Cuatro Milpas`) se aleja del resto. Se repite el contraste del tope sin ella para ver si la conclusión cambia.
+
+```{r}
+#| label: ht-sin-atipico
+
+precio_sin <- tortillerias$precio[tortillerias$precio < 27]
+
+t.test(precio_sin,
+       mu = 24,
+       alternative = "less")
+```
+
+# ANOVA de un criterio: precio por zona
+
+## ANOVA paso a paso
+
+```{r}
+#| label: anova-paso-a-paso
+
+# Medias y tamaños por zona
+estadisticas_zona <- tortillerias |>
+  group_by(zona3) |>
+  summarise(observaciones = n(), precio_zona = mean(precio), .groups = "drop")
+
+media_global <- mean(precio)
+
+# Variación entre los grupos (SSB)
+SSB <- sum(estadisticas_zona$observaciones * (estadisticas_zona$precio_zona - media_global)^2)
+
+# Variación dentro de los grupos (SSW)
+SSW_df <- tortillerias |>
+  dplyr::select(zona3, precio) |>
+  left_join(estadisticas_zona |> dplyr::select(zona3, precio_zona), by = "zona3") |>
+  mutate(Dif_Square = (precio - precio_zona)^2)
+SSW <- sum(SSW_df$Dif_Square)
+
+# Estadística F
+k <- 3
+F_estadistica <- (SSB/(k-1))/(SSW/(n-k))
+p_valor <- 1 - pf(F_estadistica, df1 = k-1, df2 = n-k)
+
+cat("SSB =", round(SSB, 3), "\n")
+cat("SSW =", round(SSW, 3), "\n")
+cat("Valor de la estadística F =", round(F_estadistica, 3), "\n")
+cat("p-valor =", round(p_valor, 5), "\n")
+```
+
+```{r}
+#| label: anova-curva-f
+#| fig-align: center
+
+ggplot() +
+  stat_function(fun = df, args = list(df1 = k-1, df2 = n-k), geom = "line", xlim = c(0, 10), color = "blue") +
+  geom_vline(xintercept = F_estadistica, color = "red", linetype = "dashed") +
+  labs(title = "Distribución F(2, 10) y estadística observada",
+       subtitle = "Línea roja: F observada",
+       x = "F", y = "Densidad") +
+  theme_minimal()
+```
+
+## ANOVA con `aov()`
+
+```{r}
+#| label: anova-aov
+
+precio_aov <- aov(precio ~ zona3, data = tortillerias)
+summary(precio_aov)
+```
+
+## Comparaciones múltiples de Tukey
+
+```{r}
+#| label: anova-tukey
+
+precio_tukey <- glht(precio_aov, linfct = mcp(zona3 = "Tukey"))
+summary(precio_tukey)
+
+# Intervalos de confianza simultáneos
+confint(precio_tukey)
+
+# Letras de grupos: zonas con la misma letra no difieren
+precio_letras <- cld(precio_tukey)
+precio_letras
+```
+
+```{r}
+#| label: anova-boxplot-letras
+#| fig-align: center
+#| fig-width: 8
+#| fig-height: 5
+
+precio_labels <- data.frame(zona3 = names(precio_letras$mcletters$Letters),
+                            tukey_label = precio_letras$mcletters$Letters)
+precio_labels$zona3 <- factor(precio_labels$zona3, levels = c("CENTRO", "NORTE", "OTRAS"))
+
+precio_max <- tortillerias |> group_by(zona3) |> summarise(maximo = max(precio), .groups = "drop")
+precio_labels <- left_join(precio_labels, precio_max, by = "zona3")
+
+ggplot(tortillerias, aes(x = zona3, y = precio)) +
+  geom_boxplot(aes(fill = zona3), outlier.color = "red", outlier.size = 1.5, show.legend = FALSE) +
+  geom_hline(yintercept = media_global, linetype = "dashed", color = "firebrick", linewidth = 1.1) +
+  geom_point(data = estadisticas_zona, aes(zona3, precio_zona), size = 3.5, color = "gold") +
+  geom_label(data = precio_labels, aes(x = zona3, y = maximo, label = tukey_label),
+             color = "black", size = 5, vjust = -0.3) +
+  labs(title = "Precio de la tortilla por zona",
+       subtitle = "Puntos dorados: media de la zona. Línea roja: media global. Letras: Tukey",
+       x = "Zona", y = "Precio del kilo (pesos)") +
+  theme_minimal() +
+  theme(plot.title = element_text(size = 16, face = "bold"),
+        axis.title = element_text(size = 12))
+```
+
+## Verificación de supuestos
+
+El ANOVA supone residuos normales y varianzas iguales entre grupos.
+
+```{r}
+#| label: anova-supuestos
+#| fig-align: center
+#| fig-width: 7
+
+shapiro.test(residuals(precio_aov))
+
+ggplot(data.frame(res = residuals(precio_aov)), aes(sample = res)) +
+  stat_qq(color = "#4A90E2", size = 2, alpha = 0.7) +
+  stat_qq_line(color = "#E74C3C", linewidth = 1, linetype = "dashed") +
+  labs(title = "Q-Q plot de los residuos del ANOVA",
+       x = "Cuantiles teóricos", y = "Cuantiles de los residuos") +
+  theme_bw()
+
+# Homogeneidad de varianzas (Bartlett) y alternativa sin normalidad (Kruskal-Wallis)
+bartlett.test(precio ~ zona3, data = tortillerias)
+kruskal.test(precio ~ zona3, data = tortillerias)
+```
+
+# Ubicación de las tortillerías y distancia al centro
+
+Para estudiar si el precio cambia con la ubicación se necesita una variable numérica: la **distancia al centro** de León. Se calcula con las coordenadas de cada tortillería (`lat` y `lon` en `tortillerias_leon.csv`).
+
+> **Nota sobre la ubicación:** cada tortillería se ubica con las coordenadas de su colonia (columnas `lat` y `lon`), tomadas de Google Maps. La colonia o referencia de cada tortillería está en la columna `referencia`.
+
+<!-- Nota anterior: la ubicación se trabaja **por zonas de la ciudad** (Centro, Norte, Noroeste, Poniente, Oriente y Sur), no por colonia. Cada tortillería se coloca en el punto de su zona, con un pequeño desplazamiento para que no se encimen en el mapa. Por eso la distancia al centro es una distancia **aproximada por zona**, y los mapas muestran zonas, no direcciones exactas. La colonia o referencia de cada tortillería se conserva en la columna `referencia`. -->
+
+```{r}
+#| label: distancia-centro
+
+# Centro de León (aproximado: 21.1236, -101.6805)
+centro_lon <- -101.6805
+centro_lat <- 21.1236
+
+tortillerias_sf <- st_as_sf(tortillerias, coords = c("lon", "lat"), crs = 4326)
+centro_sf <- st_as_sf(data.frame(lon = centro_lon, lat = centro_lat), coords = c("lon", "lat"), crs = 4326)
+
+# Se proyecta a metros (UTM zona 14N) para medir distancias
+dist_m <- st_distance(st_transform(tortillerias_sf, 32614), st_transform(centro_sf, 32614))
+tortillerias$dist_centro_km <- as.numeric(dist_m) / 1000
+tortillerias_sf$dist_centro_km <- tortillerias$dist_centro_km
+
+summary(tortillerias$dist_centro_km)
+```
+
+# Correlación y normal bivariada
+
+## Contraste de correlación
+
+Se contrasta $H_0:\rho=0$ contra $H_1:\rho\neq 0$ con el estadístico $T=r\sqrt{\frac{n-2}{1-r^2}}\sim t_{n-2}$.
+
+```{r}
+#| label: cor-test
+
+cor.test(tortillerias$dist_centro_km, tortillerias$precio)
+```
+
+## Estimación de los parámetros de la normal bivariada
+
+Con $(X,Y)=($distancia al centro, precio$)$ se estiman los parámetros con los estadísticos muestrales.
+
+```{r}
+#| label: params-bivariada
+
+# Función para crear parámetros de la distribución normal bivariada
+crear_parametros <- function(mu1, mu2, sigma1, sigma2, rho) {
+  mu <- c(mu1, mu2)
+  Sigma <- matrix(c(sigma1^2, rho*sigma1*sigma2,
+                    rho*sigma1*sigma2, sigma2^2),
+                  nrow = 2, ncol = 2)
+  return(list(mu = mu, Sigma = Sigma,
+              mu1 = mu1, mu2 = mu2,
+              sigma1 = sigma1, sigma2 = sigma2,
+              rho = rho))
+}
+
+x <- tortillerias$dist_centro_km
+y <- tortillerias$precio
+
+params_est <- crear_parametros(mean(x), mean(y), sd(x), sd(y), cor(x, y))
+
+cat("μ =", sprintf("(%.3f, %.3f)", params_est$mu1, params_est$mu2), "\n")
+cat("σ1 =", round(params_est$sigma1, 3), "| σ2 =", round(params_est$sigma2, 3), "\n")
+cat("ρ =", round(params_est$rho, 3), "\n")
+cat("Σ =\n")
+print(round(params_est$Sigma, 3))
+```
+
+## Dispersión con elipses de confianza
+
+```{r}
+#| label: elipses-bivariada
+#| fig-width: 8
+#| fig-height: 6
+
+ellipse_95 <- ellipse(params_est$Sigma, centre = params_est$mu, level = 0.95)
+ellipse_50 <- ellipse(params_est$Sigma, centre = params_est$mu, level = 0.50)
+
+df_ellipses <- rbind(
+  data.frame(x = ellipse_95[, 1], y = ellipse_95[, 2], level = "95%"),
+  data.frame(x = ellipse_50[, 1], y = ellipse_50[, 2], level = "50%")
+)
+
+ggplot() +
+  geom_point(data = data.frame(x, y, id = tortillerias$id, zona3 = tortillerias$zona3),
+             aes(x = x, y = y, color = zona3), size = 2.5, alpha = 0.8) +
+  geom_text(data = data.frame(x, y, id = tortillerias$id),
+            aes(x = x, y = y, label = id), size = 3, vjust = -1) +
+  geom_path(data = df_ellipses, aes(x = x, y = y, linetype = level),
+            color = "red", linewidth = 1.2) +
+  annotate(geom = "point", x = params_est$mu[1], y = params_est$mu[2],
+           color = "red", size = 5, shape = 16, alpha = 0.5) +
+  labs(
+    title = "Distancia al centro vs precio: normal bivariada ajustada",
+    subtitle = paste0("ρ estimada = ", round(params_est$rho, 3), " | Punto rojo: media"),
+    x = "Distancia al centro (km)", y = "Precio del kilo (pesos)",
+    linetype = "Nivel de confianza", color = "Zona"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+# ¿Qué proporción de tortillerías cae dentro de cada elipse?
+dist_mahal <- mahalanobis(cbind(x, y), center = params_est$mu, cov = params_est$Sigma)
+c(dentro_95 = mean(dist_mahal <= qchisq(0.95, 2)),
+  dentro_50 = mean(dist_mahal <= qchisq(0.50, 2)))
+tortillerias$id[dist_mahal > qchisq(0.95, 2)]
+```
+
+## Distribuciones marginales
+
+```{r}
+#| label: marginales-bivariada
+#| fig-width: 12
+#| fig-height: 5
+
+p_marginal_x <- ggplot(data.frame(x = x)) +
+  geom_histogram(aes(x = x, y = after_stat(density)), bins = 6,
+                 alpha = 0.7, fill = "lightblue", color = "white") +
+  stat_function(fun = dnorm, args = list(mean = params_est$mu1, sd = params_est$sigma1),
+                color = "red", linewidth = 1.5) +
+  labs(title = "Marginal de X (distancia al centro)",
+       subtitle = paste0("N(", round(params_est$mu1, 2), ", ", round(params_est$sigma1^2, 2), ")"),
+       x = "Distancia (km)", y = "Densidad") +
+  theme_minimal()
+
+p_marginal_y <- ggplot(data.frame(y = y)) +
+  geom_histogram(aes(x = y, y = after_stat(density)), bins = 6,
+                 alpha = 0.7, fill = "lightgreen", color = "white") +
+  stat_function(fun = dnorm, args = list(mean = params_est$mu2, sd = params_est$sigma2),
+                color = "red", linewidth = 1.5) +
+  labs(title = "Marginal de Y (precio)",
+       subtitle = paste0("N(", round(params_est$mu2, 2), ", ", round(params_est$sigma2^2, 2), ")"),
+       x = "Precio (pesos)", y = "Densidad") +
+  theme_minimal()
+
+grid.arrange(p_marginal_x, p_marginal_y, ncol = 2,
+             top = "Distribuciones marginales vs normal ajustada")
+```
+
+## Distribución condicional
+
+En la normal bivariada, $Y\mid X=x$ también es normal, con
+
+\begin{equation}
+E(Y\mid X=x)=\mu_2+\rho\frac{\sigma_2}{\sigma_1}(x-\mu_1), \qquad Var(Y\mid X=x)=\sigma_2^2(1-\rho^2)
+\end{equation}
+
+```{r}
+#| label: condicional-bivariada
+
+x0 <- 4   # una tortillería a 4 km del centro
+media_cond <- params_est$mu2 + params_est$rho * (params_est$sigma2 / params_est$sigma1) * (x0 - params_est$mu1)
+desv_cond  <- params_est$sigma2 * sqrt(1 - params_est$rho^2)
+
+cat("E(precio | distancia =", x0, "km) =", round(media_cond, 2), "\n")
+cat("Desv. est. condicional =", round(desv_cond, 2),
+    "(contra", round(params_est$sigma2, 2), "sin condicionar)\n")
+```
+
+# Mapas
+
+## Guanajuato y la ubicación de León
+
+```{r}
+#| label: mapa-gto
+#| warning: false
+#| message: false
+#| fig-width: 7
+#| fig-height: 6
+#| fig-align: center
+
+# Si está el shapefile del INEGI se dibuja Guanajuato; si no, el contorno de México (Natural Earth)
+if (file.exists("data_geo/00ent.shp")) {
+  estados <- st_read("data_geo/00ent.shp", options = "ENCODING=LATIN1", quiet = TRUE)
+  contorno <- estados |> filter(CVE_ENT == "11") |> st_transform(4326)
+  titulo <- "Guanajuato"
+  fuente <- "Fuente: INEGI"
+} else {
+  contorno <- rnaturalearthdata::countries50 |> st_as_sf() |> filter(admin == "Mexico") |> st_transform(4326)
+  titulo <- "México"
+  fuente <- "Fuente: Natural Earth"
+}
+
+ggplot() +
+  geom_sf(data = contorno, fill = "gray90", color = "gray40", linewidth = 0.5) +
+  geom_sf(data = centro_sf, color = "firebrick", size = 4) +
+  labs(
+    title = titulo,
+    subtitle = "Punto rojo: centro de León",
+    caption = fuente
+  ) +
+  theme_void() +
+  theme(
+    plot.title = element_text(size = 16, face = "bold"),
+    plot.subtitle = element_text(size = 12),
+    plot.caption = element_text(size = 10)
+  )
+```
+
+## Precio de la tortilla en la ciudad
+
+Si en la carpeta `data_geo/` está el archivo de límites municipales de Guanajuato (`11mun.shp`), el mapa dibuja el contorno del municipio de León. Si no está, solo se grafican los puntos.
+
+```{r}
+#| label: mapa-precios
+#| warning: false
+#| message: false
+#| fig-width: 8
+#| fig-height: 7
+#| fig-align: center
+
+hay_mun <- file.exists("data_geo/11mun.shp")
+
+# Fondo: mapa de calles de León (CartoDB, a partir de OpenStreetMap). Se necesita internet al renderizar.
+# Se descarga una sola vez y se reutiliza en todos los mapas; si falla, los mapas salen sin fondo.
+fondo_osm <- tryCatch({
+  area <- st_bbox(st_buffer(tortillerias_sf, 1500))   # zona de la muestra + 1.5 km
+  tiles_leon <- maptiles::get_tiles(area, provider = "CartoDB.Positron", zoom = 13, crop = TRUE)
+  # Se convierte a imagen y se pega como fondo (más ligero que dibujar el raster celda por celda)
+  img <- terra::as.array(tiles_leon)[, , 1:3]
+  img[is.na(img)] <- 255
+  e <- as.vector(terra::ext(tiles_leon))
+  annotation_raster(as.raster(img / 255), xmin = e["xmin"], xmax = e["xmax"],
+                    ymin = e["ymin"], ymax = e["ymax"])
+}, error = function(e) {
+  message("No se pudo cargar el mapa de fondo: ", conditionMessage(e))
+  NULL
+})
+
+mapa <- ggplot() + fondo_osm
+
+if (hay_mun) {
+  municipios_gto <- st_read("data_geo/11mun.shp", options = "ENCODING=LATIN1", quiet = TRUE)
+  leon_mun <- municipios_gto |> filter(NOMGEO == "León") |> st_transform(4326)
+  mapa <- mapa + geom_sf(data = leon_mun, fill = NA, color = "gray40", linewidth = 0.5)
+}
+
+mapa <- mapa +
+  geom_sf(data = centro_sf, shape = 4, size = 4, color = "black") +
+  geom_sf(data = tortillerias_sf, aes(color = precio), size = 5) +
+  geom_sf_label(data = tortillerias_sf, aes(label = paste0(id, ". ", referencia)), size = 2.5, nudge_y = 0.004, alpha = 0.8) +
+  labs(
+    title = "Precio del kilo de tortilla en León",
+    subtitle = "Cada punto es una tortillería (id y colonia); X = centro",
+    caption = "Fuente: muestra propia. Mapa base: © OpenStreetMap, © CARTO",
+    color = "Pesos"
+  ) +
+  scale_color_viridis_c() +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(size = 16, face = "bold"),
+    plot.subtitle = element_text(size = 12),
+    plot.caption = element_text(size = 10)
+  )
+
+print(mapa)
+```
+
+## Zonas
+
+```{r}
+#| label: mapa-zonas
+#| fig-width: 8
+#| fig-height: 7
+#| fig-align: center
+
+ggplot() +
+  fondo_osm +
+  geom_sf(data = centro_sf, shape = 4, size = 4, color = "black") +
+  geom_sf(data = tortillerias_sf, aes(color = zona3), size = 5) +
+  geom_sf_text(data = tortillerias_sf, aes(label = id), size = 3, nudge_y = 0.004) +
+  labs(
+    title = "Zonas de la muestra",
+    color = "Zona"
+  ) +
+  scale_color_viridis_d() +
+  theme_minimal() +
+  theme(plot.title = element_text(size = 16, face = "bold"))
+```
+
+## Precio promedio por zona
+
+Como la ubicación es por zona, se resume el precio de cada zona (promedio de sus tortillerías) y se dibuja en el centro de la zona.
+
+```{r}
+#| label: mapa-zona-promedio
+#| fig-width: 8
+#| fig-height: 7
+#| fig-align: center
+
+resumen_zona <- tortillerias |>
+  group_by(zona) |>
+  summarise(n = n(), precio_prom = mean(precio), lat = mean(lat), lon = mean(lon))
+
+resumen_zona
+
+resumen_zona_sf <- st_as_sf(resumen_zona, coords = c("lon", "lat"), crs = 4326)
+
+ggplot() +
+  fondo_osm +
+  geom_sf(data = centro_sf, shape = 4, size = 4, color = "black") +
+  geom_sf(data = resumen_zona_sf, aes(color = precio_prom, size = n)) +
+  geom_sf_text(data = resumen_zona_sf, aes(label = paste0(zona, "\n$", round(precio_prom, 2))),
+               size = 3, nudge_y = 0.006) +
+  labs(
+    title = "Precio promedio del kilo de tortilla por zona",
+    subtitle = "Tamaño = número de tortillerías; X = centro",
+    caption = "Fuente: muestra propia (ubicación por zona)",
+    color = "Pesos", size = "n"
+  ) +
+  scale_color_viridis_c() +
+  theme_minimal() +
+  theme(plot.title = element_text(size = 16, face = "bold"))
+```
+
+# Agrupamiento jerárquico
+
+Se agrupan las tortillerías según su precio y su distancia al centro. Como las dos variables tienen unidades distintas (pesos y kilómetros), se **estandarizan** antes de calcular las distancias.
+
+```{r}
+#| label: clustering
+#| warning: false
+#| fig-width: 9
+#| fig-height: 6
+
+tortillas_num <- tortillerias |> dplyr::select(precio, dist_centro_km)
+rownames(tortillas_num) <- tortillerias$id
+
+tortillas_esc <- scale(tortillas_num)
+dist.eucl <- dist(tortillas_esc)
+
+euc_comp_hc <- hclust(dist.eucl, method = "complete")
+fviz_dend(euc_comp_hc, k = 3, cex = 0.9, k_colors = "jco", rect = TRUE,
+          rect_border = "jco", rect_fill = TRUE)
+
+grp_euc_complete <- cutree(euc_comp_hc, k = 3)
+table(grp_euc_complete)
+split(tortillerias$id, grp_euc_complete)
+```
+
+```{r}
+#| label: clustering-mapa
+#| fig-width: 8
+#| fig-height: 7
+#| fig-align: center
+
+tortillerias_sf$cluster <- as.factor(grp_euc_complete)
+
+ggplot() +
+  fondo_osm +
+  geom_sf(data = centro_sf, shape = 4, size = 4, color = "black") +
+  geom_sf(data = tortillerias_sf, aes(color = cluster), size = 5) +
+  geom_sf_text(data = tortillerias_sf, aes(label = id), size = 3, nudge_y = 0.004) +
+  labs(title = "Clustering, linkage complete", color = "Cluster") +
+  scale_color_brewer(palette = "Set1") +
+  theme_minimal() +
+  theme(plot.title = element_text(size = 16, face = "bold"))
+```
+
+# Conclusiones
+
+- **Descriptivo:** el precio medio es de 22.27 pesos el kilo (mediana y moda de 23), con una desviación estándar de 2.40 pesos y un CV de 10.8 %. Va de 18 a 27 pesos.
+- **Distribuciones:** el precio es aproximadamente normal (Shapiro, p cercano a 0.97); la gamma da casi las mismas probabilidades.
+- **Intervalos:** con 95 % de confianza, el precio medio está entre 20.82 y 23.72 pesos.
+- **Tope de 24 pesos:** se rechaza que el promedio sea 24 (p = 0.023 bilateral; p = 0.012 con $H_1:\mu<24$). El precio medio de la muestra es **menor** a 24 pesos, aunque dos de las 13 tortillerías venden por arriba de ese precio.
+- **Centro contra el resto:** no hay diferencia de precio (medias de 22.40 y 22.19, p = 0.86); tampoco entre las tres zonas del ANOVA (F = 0.20, p = 0.82).
+- **Distancia al centro y mapas:** se revisan con las coordenadas reales (ver nota de la sección de ubicación).
+- **Comparación con lo reportado:** el promedio de la muestra (22.27) queda por debajo de los 23 a 24 pesos que reportan los medios y de los 24.33 del SNIIM para Guanajuato; hay que recordar que son solo 13 tortillerías de una zona de la ciudad.
+- **Limitaciones:** son 13 tortillerías de una sola zona de la ciudad, elegidas por conveniencia, no una muestra aleatoria; los grupos del ANOVA tienen 4 o 5 tortillerías, así que la prueba tiene poca potencia. Los resultados describen la muestra, no toda la ciudad. La ubicación es por zona (no por dirección exacta), así que los resultados de distancia, correlación y agrupamiento son aproximados. Los precios se levantaron entre el 20 de septiembre y el 4 de octubre de 2026, antes de los aumentos reportados en noviembre.
+
+**Fuentes:** AM, "Municipio de León le inyectará 3 millones de pesos al precio de la tortilla" (abril de 2026); El Sol de León, "Precio de la tortilla se mantiene en \$24 en León" (abril de 2026); Meganoticias León, "Tortilla en León sigue en 24 pesos, pero algunas colonias reportan \$26" (7 de octubre de 2026); TV4 Noticias, "Alistan alza en precio de la tortilla hasta 27 pesos por kilo en León" (16 de noviembre de 2026); SNIIM vía agropreciosmx.com (4 de noviembre de 2026); INEGI, ENIGH 2024 y Marco Geoestadístico.

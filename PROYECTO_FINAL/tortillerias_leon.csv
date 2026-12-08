@@ -1,0 +1,14 @@
+id,tortilleria,referencia,zona,zona3,grupo,fecha,precio,lat,lon
+1,Cuatro milpas,"El rosiaro, norte",Norte,NORTE,Fuera del centro,,27,21.16,-101.6785
+2,Paque malzanarez,Centro,Centro,CENTRO,Centro,,21,21.1236,-101.679
+3,"Virgen maría, jardines del ría",Sur,Sur,OTRAS,Fuera del centro,,25,21.09,-101.6735
+4,"Naranjos, Hilario medina",Centro,Centro,CENTRO,Centro,,24,21.1274,-101.67926
+5,"Fonseca, medina",Noroeste,Noroeste,NORTE,Fuera del centro,,18,21.15,-101.7185
+6,Santo toribio,Norte,Norte,NORTE,Fuera del centro,,23,21.1638,-101.67876
+7,"La luz, Ibarrilla",Centro,Centro,CENTRO,Centro,,23,21.12595,-101.68374
+8,"flores magon, ciudad satélite",poniente,Poniente,OTRAS,Fuera del centro,,20,21.12,-101.7235
+9,"Tortillería, calle cohaulia",Centro,Centro,CENTRO,Centro,,23,21.12125,-101.68374
+10,Calle medina,Centro,Centro,CENTRO,Centro,,21,21.1198,-101.67926
+11,Guadalupana,Norte,Norte,NORTE,Fuera del centro,,23,21.16235,-101.68324
+12,Maira Alejandra,"Coecillo, oriente",Oriente,OTRAS,Fuera del centro,,22,21.125,-101.6485
+13,"San Judas, La noria",Sur,Sur,OTRAS,Fuera del centro,,19.5,21.0938,-101.67376
